@@ -39,11 +39,18 @@ question ──► FastAPI (app/main.py)
 ```
 
 **Agent pipeline** (`app/agent.py`): discover (semantic search over the live
-registry) → verify (health score = ok/surface ratio; `failed` or 0-ok subnets
-are rejected, `degraded` ones are cited with a warning) → compare (latest
-emission-split point + agent-catalog readiness per candidate) → answer
-(synthesis via Chutes, or labelled demo provider). Citations are **ranked by
-health score**, not search order.
+registry, with a **relevance gate**: if the best semantic score is below
+`MIN_SEARCH_SCORE = 0.60` the agent says it found no relevant subnet instead
+of citing garbage — live calibration 2026-12-11: legit queries top 0.658–0.724,
+nonsense 0.577–0.593) → verify (health score = ok/surface ratio; `failed` or
+0-ok subnets are rejected, `degraded` ones are cited with a warning;
+candidates are verified **concurrently**, cold `/api/ask` ~5.4s vs ~9.3s in
+v0.3) → compare (latest emission-split point + agent-catalog readiness per
+candidate) → answer (synthesis via Chutes, or labelled demo provider, in a
+human-readable verdict + one-line-per-candidate format). Citations are
+**ranked by composite rank score** `0.6·health + 0.25·incentive-stability +
+0.15·catalog-readiness`, not health alone — a healthy subnet whose emissions
+are collapsing no longer outranks a healthy, stable one.
 
 ## Run
 
@@ -94,7 +101,7 @@ not register one. No TAO is held, staked, or spent by the app itself.
 | `GET /api/subnets/{netuid}` | Health summary + `health_score` + emission + emission trend + catalog |
 | `GET /api/subnets/{netuid}/emission-trend` | Emission-split time series (30d) + anomaly flags (share swings, $/day collapse) |
 | `GET /api/compare?netuids=64,53,95` | Up to 8 subnets side-by-side, healthiest first |
-| `POST /api/ask {"question": "..."}` | `{answer, provider, registry_total, citations[], rejected[]}` |
+| `POST /api/ask {"question": "..."}` | `{answer, provider, registry_total, elapsed_ms, citations[], rejected[]}` — citations carry `rank_score` + `rank_breakdown{health, stability, catalog}` |
 
 Example:
 
@@ -111,7 +118,7 @@ Official criteria are global (no per-track breakdown published):
 | Criterion (weight) | How this project answers it |
 |---|---|
 | Incentive-mechanism design (30%) | Not a subnet design (Track 3) — instead the agent *reads* incentives: emission-split (validator/miner/owner shares, $/day) is shown per subnet with its snapshot date, **plus a time-series trend + anomaly detector** (`GET /api/subnets/{id}/emission-trend`): validator/miner share swings ≥5pp and $/day falls ≥20% over the 30-day window (or ≥15% in a day) raise an `INCENTIVE ALERT` on the citation. Single-day share jumps are frequent in live data, so alerts are volatility flags to investigate, not proof of gaming. |
-| Technical execution (25%) | Live end-to-end pipeline (search → verify → compare → synthesize), 12 passing tests, live smoke test 2026-12-11 (137-subnet registry, SN53/SN95 `ok`, SN64 `degraded`, SN2 rejected at 0/1 surfaces ok). |
+| Technical execution (25%) | Live end-to-end pipeline (search → verify → compare → synthesize), 18 passing tests, live smoke test 2026-12-11 (137-subnet registry, SN53/SN95 `ok`, SN64 `degraded`, SN2 rejected at 0/1 surfaces ok). |
 | Market relevance / commercial potential (15%) | Builders, validators, and TAO holders pay a real failure cost for picking the wrong subnet. Free research → paid monitoring/alerts SaaS (see pitch in `../SUBMISSION_GUIDE.md`). |
 | Bittensor suitability (10%) | Only possible because subnets are openly queryable: live health, emissions, and catalogs are public data no centralized API offers. |
 | Scalability / economic sustainability (10%) | No TAO spend, no per-query chain cost; metagraph.sh is free/public, Chutes is pay-per-use inference. Marginal cost per answer ≈ one LLM call. |
@@ -120,7 +127,7 @@ Official criteria are global (no per-track breakdown published):
 ## Tests
 
 ```bash
-.venv/bin/pytest -q   # 14 passed (2026-12-11, v0.3.0)
+.venv/bin/pytest -q   # 18 passed (2026-12-11, v0.4.0)
 ```
 
 Tests are fully mocked (no network, no keys) and cover: citation + parked
@@ -130,7 +137,10 @@ detection, mock-provider structured summary (not verbatim echo),
 empty-question guidance, provider-failure fallback,
 `/api/subnets` stats, `/api/subnets/{id}` detail, `/api/subnets/{id}/emission-trend`,
 `/api/compare` ordering,
-and Chutes `list_models` + missing-key error.
+and Chutes `list_models` + missing-key error, plus Loop 2: relevance gate
+(nonsense query → 0 citations), composite-rank stability tiebreak,
+`rank_score`/`rank_breakdown` on citations, readable mock synthesis
+(no raw `health=` dump), and `elapsed_ms` in `/api/ask`.
 
 ## Known limitations (stated, not hidden)
 
@@ -146,6 +156,10 @@ and Chutes `list_models` + missing-key error.
   cited last, never ranked above a verified-healthy subnet.
 - **Chutes model list / free tier are unverified** until a key is issued
   (Park step) — the app is fully usable without it in labelled demo mode.
+- **Relevance gate is calibrated, not tuned per query:** `MIN_SEARCH_SCORE =
+  0.60` separates the five live probes of 2026-12-11 (legit 0.658–0.724,
+  nonsense 0.577–0.593). A very niche legit query scoring below 0.60 gets
+  an honest "no match" instead of a guess — rephrasing is the remedy.
 - **No persistence**: no database, no user accounts; each question is a fresh
   live lookup (by design — subnet facts go stale).
 
@@ -159,9 +173,16 @@ and Chutes `list_models` + missing-key error.
 - `app/providers.py` — LLM providers (Chutes SN64, Mock) + `list_models()`
 - `static/index.html` — chat UI: citations ranked by health, emission +
   catalog per citation, example questions, live registry stats
-- `tests/test_agent.py` — 12 unit/API tests (mocked HTTP)
+- `tests/test_agent.py` — 18 unit/API tests (mocked HTTP)
 
-## Status — v0.3.0 (2026-12-11, evaluation loop)
+## Status — v0.4.0 (2026-12-11, Loop 2)
+
+- [x] Loop 2: relevance gate (`MIN_SEARCH_SCORE = 0.60`, live-calibrated),
+  composite rank (`0.6·health + 0.25·stability + 0.15·catalog`), parallel
+  verification (cold `/api/ask` 9,288 ms → 5,409 ms live), readable demo
+  synthesis (verdict + one line per candidate + "Check before using"),
+  `elapsed_ms` in `/api/ask`, tests 18/18
+- [x] Metagraph API verified live: 137 subnets, search/health/emission/catalog
 
 - [x] Metagraph API verified live: 137 subnets, search/health/emission/catalog
 - [x] Agent pipeline v0.3: health ranking, failed-health rejection, emission +

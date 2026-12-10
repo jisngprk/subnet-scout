@@ -18,13 +18,20 @@ def _stub_client():
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path == "/api/v1/search/semantic":
+            # Loop 2 relevance gate: nonsense queries get compressed low
+            # scores (live: "zzzzqqqq" tops at 0.593), legit queries score
+            # 0.658+. The stub mirrors that split.
+            if "zzzz" in (request.url.params.get("q") or ""):
+                scores = [0.59, 0.58, 0.57, 0.56]
+            else:
+                scores = [0.5, 0.9, 0.4, 0.8]
             return httpx.Response(200, json={
                 "ok": True, "schema_version": 1,
                 "data": {"results": [
-                    {"netuid": 1, "name": "Apex", "score": 0.5},
-                    {"netuid": 64, "name": "Chutes", "score": 0.9},
-                    {"netuid": 999, "name": "DeadSubnet", "score": 0.4},
-                    {"netuid": 2, "name": "BrokenSubnet", "score": 0.8},
+                    {"netuid": 1, "name": "Apex", "score": scores[0]},
+                    {"netuid": 64, "name": "Chutes", "score": scores[1]},
+                    {"netuid": 999, "name": "DeadSubnet", "score": scores[2]},
+                    {"netuid": 2, "name": "BrokenSubnet", "score": scores[3]},
                 ]},
             })
         if path == "/api/v1/subnets":
@@ -163,15 +170,75 @@ def test_emission_trend_detects_usd_collapse():
 
 def test_mock_provider_summarizes_not_echoes():
     ans = _agent().answer("Which subnets offer LLM inference?")
-    assert "Top pick" in ans.text
+    assert "Best verified pick" in ans.text
     assert "[netuid 64]" in ans.text
     # The old mock returned the raw context verbatim; the new one must not.
     assert "Based on the live subnet data cited below" not in ans.text
     assert "Registry: 4 subnets" not in ans.text
+    # Loop 2 readability: no raw data-dump fragments in the answer text.
+    assert "health=" not in ans.text
+    assert "(score " not in ans.text
+    assert "Check before using" in ans.text
     assert MetagraphClient.health_score({"summary": {"status": "healthy", "ok_count": 5, "surface_count": 10}}) == 0.5
     assert MetagraphClient.health_score({"summary": {"status": "failed", "ok_count": 0, "surface_count": 1}}) == 0.0
     assert MetagraphClient.health_score({}) is None
     assert MetagraphClient.health_score(None) is None
+
+
+def test_nonsense_question_returns_no_citations():
+    """Loop 2 relevance gate (evaluation defect 3): a nonsense query whose
+    best semantic score is below MIN_SEARCH_SCORE gets an honest 'no match'
+    answer, not confident citations."""
+    ans = _agent().answer("zzzzqqqq nonexistent thing")
+    assert ans.citations == [] and ans.rejected == []
+    assert "couldn't find" in ans.text
+    assert ans.registry_total == 4
+
+
+def test_composite_rank_stability_breaks_health_tie():
+    """Loop 2 second signal: equal health -> the incentive-stable subnet
+    ranks first; equal everything -> search score breaks the tie."""
+    from app.agent import catalog_score, composite_rank, stability_score
+
+    assert stability_score(None) == 0.5  # no data is neutral, not a penalty
+    assert stability_score({"anomalies": []}) == 1.0
+    assert stability_score({"anomalies": ["a"]}) == 0.6
+    assert stability_score({"anomalies": ["a", "b"]}) == 0.3
+    assert stability_score({"anomalies": ["a", "b", "c"]}) == 0.0
+    assert catalog_score(None) == 0.5
+    assert catalog_score({"completeness_score": 100}) == 1.0
+    assert catalog_score({"completeness_score": 50}) == 0.5
+    stable = composite_rank(1.0, 1.0, 1.0)
+    collapsing = composite_rank(1.0, 0.0, 1.0)
+    assert stable == 1.0 and collapsing == 0.75
+    assert stable > collapsing
+    # Unmeasurable health counts as 0, never outranks a fully healthy subnet
+    # even with perfect stability/catalog (0.4 < 0.6).
+    assert composite_rank(None, 1.0, 1.0) == 0.4
+    assert composite_rank(None, 1.0, 1.0) < composite_rank(1.0, 0.0, 0.0)
+
+
+def test_citations_carry_rank_score():
+    ans = _agent().answer("LLM inference?")
+    assert [c.netuid for c in ans.citations] == [64, 1]
+    for c in ans.citations:
+        assert c.rank_score is not None
+        assert set(c.rank_breakdown) == {"health", "stability", "catalog"}
+        assert c.rank_breakdown["health"] == c.health_score
+    # Stub trend has 3 anomalies for every subnet, catalog 100 for both,
+    # so the health gap still decides: 64 (1.0) beats 1 (0.5).
+    assert ans.citations[0].rank_score > ans.citations[1].rank_score
+
+
+def test_ask_response_includes_elapsed_ms():
+    import app.main as main_mod
+
+    main_mod._agent = _agent()
+    with TestClient(app) as client:
+        r = client.post("/api/ask", json={"question": "LLM inference subnets?"})
+        assert r.status_code == 200
+        assert isinstance(r.json()["elapsed_ms"], int)
+        assert r.json()["elapsed_ms"] >= 0
 
 
 def test_provider_failure_falls_back_to_demo():

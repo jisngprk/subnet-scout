@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import ssl
+import threading
 import time
 from collections import Counter
 
@@ -35,19 +36,25 @@ class MetagraphClient:
         verify = ssl.create_default_context()
         self._client = client or httpx.Client(timeout=20.0, trust_env=False, proxy=proxy, verify=verify)
         self._cache: dict[str, tuple[float, object]] = {}
+        # Loop 2: the agent verifies candidates concurrently, so cache
+        # reads/writes must be locked. (httpx.Client itself is safe for
+        # concurrent requests from multiple threads.)
+        self._cache_lock = threading.Lock()
 
     def _get(self, path: str, params: dict | None = None) -> dict:
         key = f"{path}?{sorted((params or {}).items())}"
         now = time.time()
-        if key in self._cache and now - self._cache[key][0] < CACHE_TTL_SECONDS:
-            return self._cache[key][1]  # type: ignore[return-value]
+        with self._cache_lock:
+            if key in self._cache and now - self._cache[key][0] < CACHE_TTL_SECONDS:
+                return self._cache[key][1]  # type: ignore[return-value]
         resp = self._client.get(f"{self.base_url}{path}", params=params)
         if resp.status_code != 200:
             raise MetagraphError(f"metagraph.sh {path} -> HTTP {resp.status_code}")
         body = resp.json()
         if not body.get("ok"):
             raise MetagraphError(f"metagraph.sh {path} -> ok=false: {body}")
-        self._cache[key] = (now, body["data"])
+        with self._cache_lock:
+            self._cache[key] = (now, body["data"])
         return body["data"]
 
     def search(self, query: str, limit: int = 8) -> list[dict]:

@@ -46,8 +46,9 @@ fetch('/api/subnets?limit=1').then(r => r.json()).then(d => {
 function fmtCite(c) {
   const em = c.emission ? `<br>Emissions: ${c.emission}` : '';
   const cat = c.catalog ? `<br>Catalog: ${c.catalog}` : '';
+  const rank = c.rank_score != null ? `<br>Rank score: ${c.rank_score} (health ${c.rank_breakdown?.health ?? 'n/a'} · stability ${c.rank_breakdown?.stability ?? 'n/a'} · catalog ${c.rank_breakdown?.catalog ?? 'n/a'})` : '';
   const note = c.note ? `<br><span class="warn">${c.note}</span>` : '';
-  return `<div class="cite"><b>[netuid ${c.netuid}] ${c.name}</b> — lifecycle: ${c.lifecycle ?? 'unknown'}, health: ${c.health ?? 'unknown'} (score ${c.health_score ?? 'n/a'})${em}${cat}${note}</div>`;
+  return `<div class="cite"><b>[netuid ${c.netuid}] ${c.name}</b> — lifecycle: ${c.lifecycle ?? 'unknown'}, health: ${c.health ?? 'unknown'} (score ${c.health_score ?? 'n/a'})${em}${cat}${rank}${note}</div>`;
 }
 async function ask(q) {
   log.textContent = 'Scouting live subnets…'; cites.innerHTML = '';
@@ -55,7 +56,8 @@ async function ask(q) {
     headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: q}) });
   const d = await r.json();
   log.textContent = d.answer + '\n\n— via ' + d.provider +
-    (d.registry_total ? ` · registry: ${d.registry_total} subnets` : '');
+    (d.registry_total ? ` · registry: ${d.registry_total} subnets` : '') +
+    (d.elapsed_ms != null ? ` · answered in ${d.elapsed_ms}ms` : '');
   cites.innerHTML = '<h3>Verified citations (ranked by health)</h3>' + d.citations.map(fmtCite).join('')
     + (d.rejected.length ? '<h3>Rejected (not trusted)</h3>' + d.rejected.map(c =>
       `<div class="cite rej"><b>[netuid ${c.netuid}] ${c.name}</b> — ${c.note}</div>`).join('') : '');

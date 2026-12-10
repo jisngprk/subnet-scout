@@ -1,7 +1,9 @@
-"""Subnet Scout API v0.3. Serves the chat UI and JSON endpoints."""
+"""Subnet Scout API v0.4. Serves the chat UI and JSON endpoints."""
 from __future__ import annotations
 
 import os
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query
@@ -15,7 +17,7 @@ from .providers import get_provider
 
 BASE = Path(__file__).resolve().parent.parent
 
-app = FastAPI(title="Subnet Scout", version="0.3.0")
+app = FastAPI(title="Subnet Scout", version="0.4.0")
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 
 _agent: ScoutAgent | None = None
@@ -43,7 +45,7 @@ def index():
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "version": "0.3.0", "provider": getattr(get_provider(), "name", "unknown")}
+    return {"ok": True, "version": "0.4.0", "provider": getattr(get_provider(), "name", "unknown")}
 
 
 @app.get("/api/subnets")
@@ -93,7 +95,8 @@ def compare(netuids: str = Query(..., description="comma-separated netuids, e.g.
     """Side-by-side health + economics for up to 8 subnets.
 
     This is the research-quality endpoint: the demo asks 'compare inference
-    subnets' and this is what backs the comparison table.
+    subnets' and this is what backs the comparison table. Rows are fetched
+    concurrently (Loop 2) — same data as before, just faster.
     """
     try:
         ids = [int(x) for x in netuids.split(",") if x.strip()][:8]
@@ -102,14 +105,14 @@ def compare(netuids: str = Query(..., description="comma-separated netuids, e.g.
     if not ids:
         raise HTTPException(status_code=400, detail="supply at least one netuid")
     client = _client()
-    rows = []
-    for nid in ids:
+
+    def _row(nid: int) -> dict:
         try:
             health = client.get_health(nid)
             summary = health.get("summary", {}) if isinstance(health, dict) else {}
         except MetagraphError:
             summary = {}
-        rows.append({
+        return {
             "netuid": nid,
             "health_status": summary.get("status", "unknown"),
             "health_score": client.health_score({"summary": summary}) if summary else None,
@@ -117,18 +120,24 @@ def compare(netuids: str = Query(..., description="comma-separated netuids, e.g.
             "emission": client.emission_summary(nid),
             "emission_trend": client.emission_trend(nid),
             "catalog": client.catalog_summary(nid),
-        })
+        }
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        rows = list(pool.map(_row, ids))
     rows.sort(key=lambda r: (r["health_score"] is None, -(r["health_score"] or 0)))
     return {"compared": rows}
 
 
 @app.post("/api/ask")
 def ask(req: AskRequest):
+    started = time.perf_counter()
     ans = agent().answer(req.question.strip())
+    elapsed_ms = round((time.perf_counter() - started) * 1000)
     return {
         "answer": ans.text,
         "provider": ans.provider,
         "registry_total": ans.registry_total,
+        "elapsed_ms": elapsed_ms,
         "citations": [c.__dict__ for c in ans.citations],
         "rejected": [c.__dict__ for c in ans.rejected],
     }

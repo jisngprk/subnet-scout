@@ -88,55 +88,93 @@ class MockProvider:
     name = "mock-demo"
 
     def complete(self, system: str, user: str) -> str:
+        """Human-readable summary over the live citation lines (Loop 2).
+
+        The v0.3 output was a numbered dump of the raw context lines; this
+        version reads as a short verdict + one plain-language line per
+        candidate + a "check before using" line. It still cannot reason like
+        an LLM — the [DEMO SYNTHESIS] label stays on every answer, and live
+        Chutes inference (CHUTES_API_KEY) replaces it when a key is issued.
+        See CHUTES_SETUP.md.
+        """
         import re
+
+        label = ("[DEMO SYNTHESIS — set CHUTES_API_KEY for live Chutes "
+                 "(Subnet 64) inference]\n\n")
+
+        def _share(raw: str) -> str:
+            """Emission shares arrive with up to 9 decimals (0.410002288);
+            show at most 3, without trailing zeros (0.505 stays 0.505)."""
+            try:
+                return f"{float(raw):.3f}".rstrip("0").rstrip(".")
+            except (TypeError, ValueError):
+                return raw
 
         lines = [ln.strip() for ln in user.splitlines()
                  if ln.strip().startswith("- [netuid ")]
-        picks: list[str] = []
+        parsed = []
         for ln in lines:
             m = re.match(r"- \[netuid (\d+)\] ([^—]+?) — (.*?)(?: \| health=|$)", ln)
             if not m:
-                picks.append(ln)
                 continue
-            netuid, name, subtitle = m.group(1), m.group(2).strip(), m.group(3).strip()
-            health = re.search(r"health=([^(]+?)\s*\(", ln)
-            score = re.search(r"\(score ([^)]+)\)", ln)
-            em = re.search(r"emissions snapshot ([^:]+): validators ([^,]+), miners ([^ ]+)", ln)
-            warn = "Warning: health degraded" in ln
-            desc = f"[netuid {netuid}] {name}"
-            if health:
-                desc += f" — health {health.group(1).strip()}"
-                if score:
-                    desc += f" (score {score.group(1)})"
-            if em:
-                desc += f"; emissions snapshot {em.group(1)}: validators {em.group(2)}, miners {em.group(3)}"
+            netuid, name = m.group(1), m.group(2).strip()
+            hm = re.search(r"health=([^(]+?)\s*\((\d+|\?)/(\d+|\?) surfaces ok, "
+                           r"avg latency ([^)]+)\)", ln)
+            em = re.search(r"emissions snapshot ([^:]+): validators ([^,]+), "
+                           r"miners ([^ ]+)", ln)
+            usd = re.search(r"~\$([\d,]+)/day total", ln)
             cat = re.search(r"agent-catalog: ([^,]+), completeness ([^,]+)", ln)
+            alert = re.search(r"INCENTIVE ALERT: (.+?)(?:\. emissions snapshot|$)", ln)
+            degraded = "Warning: health degraded" in ln
+            if hm:
+                status = hm.group(1).strip()
+                health_txt = (f"{status}, {hm.group(2)} of {hm.group(3)} surfaces ok"
+                              f" (typical latency {hm.group(4)})")
+            else:
+                health_txt = "health check unavailable"
+            desc = f"[netuid {netuid}] {name} — {health_txt}."
+            if em:
+                desc += (f" Validators take {_share(em.group(2))} of the emission split "
+                         f"and miners {_share(em.group(3))} (snapshot {em.group(1)}).")
+                if usd:
+                    desc += f" Total emissions about ${usd.group(1)} per day."
             if cat:
-                desc += f"; catalog {cat.group(1).strip()} (completeness {cat.group(2).strip()})"
-            if warn:
-                desc += " — WARNING: degraded, verify before integrating"
-            picks.append(desc)
-        if not picks:
+                desc += f" Agent catalog is {cat.group(1).strip()}."
+            parsed.append({"netuid": netuid, "name": name, "desc": desc,
+                           "degraded": degraded,
+                           # "Check before using" stays scannable: first alert
+                           # per subnet only (window-level alert comes first).
+                           "alert": alert.group(1).strip().split(";")[0].strip()
+                           if alert else None,
+                           "snapshot": em.group(1) if em else None})
+        if not parsed:
             return (
-                "[DEMO SYNTHESIS — set CHUTES_API_KEY for live Chutes (Subnet 64) inference]\n\n"
-                "No live, healthy subnet matched this question in the data provided. "
-                "That is the honest answer from the live registry — do not guess a subnet."
+                label + "No live, healthy subnet matched this question in the data "
+                "provided. That is the honest answer from the live registry — "
+                "do not guess a subnet."
             )
-        top = picks[0]
-        body = "\n".join(f"{i + 1}. {p}" for i, p in enumerate(picks))
-        return (
-            "[DEMO SYNTHESIS — set CHUTES_API_KEY for live Chutes (Subnet 64) inference]\n\n"
-            "Top pick (healthiest verified candidate): "
-            f"{top}\n\n"
-            "Ranked candidates (healthiest first, from live data cited below):\n"
-            f"{body}\n\n"
-            "Summary: the subnets above are the live, verified candidates for this "
-            "question, ranked by live health probe, not by fame. Check each citation's "
-            "health status and emission snapshot date before integrating — "
-            "a subnet marked deprecated/parked or with failing probes should not "
-            "be used in production. This summary is a template over live data, "
-            "not LLM reasoning; live Chutes inference replaces it when configured."
-        )
+        out = label + f"Best verified pick: {parsed[0]['desc']}\n"
+        if len(parsed) > 1:
+            out += "\nOther verified candidates, healthiest first:\n"
+            out += "\n".join(f"- {p['desc']}" for p in parsed[1:])
+            out += "\n"
+        checks = []
+        for p in parsed:
+            if p["degraded"]:
+                checks.append(f"[netuid {p['netuid']}] {p['name']} is degraded — "
+                              "verify before integrating")
+            if p["alert"]:
+                checks.append(f"[netuid {p['netuid']}] {p['name']} has an incentive "
+                              f"alert: {p['alert']}")
+        snapshots = sorted({p["snapshot"] for p in parsed if p["snapshot"]})
+        if snapshots:
+            checks.append("Emission figures are snapshots (latest "
+                          f"{snapshots[-1]}) — check the latest before deciding")
+        if checks:
+            out += "\nCheck before using: " + "; ".join(checks) + ".\n"
+        out += ("\nThis summary is a template over live data, not LLM reasoning; "
+                "live Chutes inference replaces it when configured.")
+        return out
 
 
 def get_provider() -> object:
