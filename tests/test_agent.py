@@ -305,3 +305,101 @@ def test_chutes_list_models_and_missing_key():
     assert p.list_models() == ["model-a", "model-b"]
     with pytest.raises(ProviderError):
         ChutesProvider(api_key="", model="model-a")
+
+
+# ---- Loop 3 tests ----
+
+class _FakeMeta:
+    """Duck-typed metagraph stub for the Loop 3 unmeasurable-health rule.
+
+    health_map: netuid -> health_score value, or None for 'no surfaces
+    probed' (health_score None)."""
+
+    def __init__(self, health_map):
+        self.health_map = health_map
+
+    def search(self, q, limit=8):
+        return [{"netuid": n, "name": f"S{n}", "score": 0.8}
+                for n in self.health_map]
+
+    def registry_stats(self, limit=200):
+        n = len(self.health_map)
+        return {"total": n, "lifecycle_counts": {"active": n}}
+
+    def list_subnets(self, limit=200):
+        return [{"netuid": n, "name": f"S{n}", "lifecycle": "active"}
+                for n in self.health_map]
+
+    def get_health(self, netuid):
+        s = self.health_map[netuid]
+        if s is None:
+            return {"summary": {}}
+        return {"summary": {"status": "healthy" if s == 1.0 else "degraded",
+                            "surface_count": 10, "ok_count": int(s * 10),
+                            "avg_latency_ms": 100}}
+
+    def emission_trend(self, netuid):
+        return None
+
+    def emission_summary(self, netuid):
+        return None
+
+    def catalog_summary(self, netuid):
+        return None
+
+
+def test_unmeasurable_health_excluded_when_three_verified():
+    """Loop 3 (evaluation note): SN103-style unmeasurable subnet is dropped
+    from citations when 3+ verified-health candidates exist — but recorded
+    in rejected with the reason, never silently hidden."""
+    ans = ScoutAgent(metagraph=_FakeMeta({64: 1.0, 53: 1.0, 95: 1.0, 103: None}),
+                     provider=MockProvider()).answer("LLM inference?")
+    assert {c.netuid for c in ans.citations} == {64, 53, 95}
+    excluded = {c.netuid: c.note for c in ans.rejected}
+    assert 103 in excluded and "Not cited" in excluded[103]
+    assert "unmeasurable" in excluded[103]
+
+
+def test_unmeasurable_health_kept_when_few_verified():
+    """Same rule, other side: with only 1 verified candidate the
+    unmeasurable subnet stays cited — a niche query must not lose its
+    only matches."""
+    ans = ScoutAgent(metagraph=_FakeMeta({64: 1.0, 103: None}),
+                     provider=MockProvider()).answer("LLM inference?")
+    assert {c.netuid for c in ans.citations} == {64, 103}
+    assert ans.rejected == []
+
+
+def test_metagraph_retries_transient_500():
+    """Loop 3 resilience: one retry on a transient 5xx from metagraph.sh
+    (single point of failure); a 4xx is still raised at once."""
+    calls = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(500, json={"ok": False})
+        return httpx.Response(200, json={"ok": True, "schema_version": 1,
+                                         "data": {"subnets": [
+                                             {"netuid": 0, "name": "root",
+                                              "lifecycle": "active"}]}})
+
+    client = MetagraphClient(client=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert client.list_subnets(limit=1)[0]["netuid"] == 0
+    assert calls["n"] == 2
+
+
+def test_chutes_public_model_list_needs_no_key():
+    """Loop 3 live finding: Chutes serves /v1/models unauthenticated, so
+    the model shortlist + prices can be measured before any key exists.
+    No Authorization header must be sent."""
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "Authorization" not in request.headers
+        return httpx.Response(200, json={"data": [
+            {"id": "google/gemma-4-26B-A4B-it-TEE",
+             "price": {"input": {"usd": 0.0433}, "output": {"usd": 0.159}}}]})
+
+    models = ChutesProvider.list_models_public(
+        client=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert models[0]["id"] == "google/gemma-4-26B-A4B-it-TEE"
+    assert models[0]["price"]["input"]["usd"] == 0.0433

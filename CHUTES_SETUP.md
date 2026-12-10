@@ -3,6 +3,18 @@
 > Status 2026-12-11: **key NOT issued yet (Park step).** Everything below
 > is prepared so the key-issuing step takes ~10 minutes. No key is stored
 > anywhere in this repo; never commit one.
+>
+> **Loop 3 update (2026-12-11): the model list is already measured — no key
+> needed.** `GET https://llm.chutes.ai/v1/models` returns HTTP 200
+> unauthenticated: **27 models** with USD prices
+> (`ChutesProvider.list_models_public()`, tested live + unit-tested).
+> Recommended first-test model: **`google/gemma-4-26B-A4B-it-TEE`**
+> ($0.0433 prompt / $0.159 completion per 1M tokens as listed) — cheapest
+> general chat model with a low output price. Quality A/B alternative:
+> `deepseek-ai/DeepSeek-V3.2-TEE` ($1.00 / $1.00). Per-answer cost estimate
+> at ~2,500 prompt + ~400 completion tokens ≈ **$0.00017** (see
+> `PITCH_DECK.md` Slide 8). The key is still required to *call* a model;
+> only the selection step is done.
 
 ## Key injection points (where the key lives)
 

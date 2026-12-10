@@ -47,15 +47,32 @@ class MetagraphClient:
         with self._cache_lock:
             if key in self._cache and now - self._cache[key][0] < CACHE_TTL_SECONDS:
                 return self._cache[key][1]  # type: ignore[return-value]
-        resp = self._client.get(f"{self.base_url}{path}", params=params)
-        if resp.status_code != 200:
-            raise MetagraphError(f"metagraph.sh {path} -> HTTP {resp.status_code}")
-        body = resp.json()
-        if not body.get("ok"):
-            raise MetagraphError(f"metagraph.sh {path} -> ok=false: {body}")
-        with self._cache_lock:
-            self._cache[key] = (now, body["data"])
-        return body["data"]
+        # Loop 3: metagraph.sh is a single point of failure (evaluation
+        # note). One retry on a transient 5xx / transport error, so a
+        # single blip does not fail the whole answer. 4xx is not retried.
+        last_exc: Exception | None = None
+        for attempt in range(2):
+            try:
+                resp = self._client.get(f"{self.base_url}{path}", params=params)
+            except httpx.HTTPError as e:
+                last_exc = e
+                if attempt == 0:
+                    time.sleep(0.3)
+                    continue
+                raise MetagraphError(f"metagraph.sh {path} -> transport error: {e}")
+            if resp.status_code >= 500 and attempt == 0:
+                last_exc = MetagraphError(f"metagraph.sh {path} -> HTTP {resp.status_code}")
+                time.sleep(0.3)
+                continue
+            if resp.status_code != 200:
+                raise MetagraphError(f"metagraph.sh {path} -> HTTP {resp.status_code}")
+            body = resp.json()
+            if not body.get("ok"):
+                raise MetagraphError(f"metagraph.sh {path} -> ok=false: {body}")
+            with self._cache_lock:
+                self._cache[key] = (now, body["data"])
+            return body["data"]
+        raise MetagraphError(str(last_exc) if last_exc else f"metagraph.sh {path} -> failed")
 
     def search(self, query: str, limit: int = 8) -> list[dict]:
         """Semantic search over subnets by natural-language query."""

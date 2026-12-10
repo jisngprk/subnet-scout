@@ -56,6 +56,30 @@ class ChutesProvider:
         data = resp.json().get("data", [])
         return [m.get("id") for m in data if isinstance(m, dict) and m.get("id")]
 
+    @classmethod
+    def list_models_public(cls, base_url: str | None = None,
+                           client: httpx.Client | None = None) -> list[dict]:
+        """GET /v1/models with NO key — Loop 3 live finding (2026-12-11):
+        Chutes serves the model catalogue unauthenticated (HTTP 200, 27
+        models with USD prices). So the model shortlist + per-answer cost
+        can be measured before any key exists; the key is only needed to
+        actually call a model. Returns the raw model entries (id + price),
+        not just ids, because the prices feed the pitch unit economics.
+        """
+        import os as _os
+        import ssl as _ssl
+
+        base = (base_url or _os.environ.get(
+            "CHUTES_BASE_URL", "https://llm.chutes.ai/v1")).rstrip("/")
+        proxy = _os.environ.get("HTTPS_PROXY") or _os.environ.get("https_proxy")
+        verify = _ssl.create_default_context()
+        own = client or httpx.Client(timeout=30.0, trust_env=False,
+                                     proxy=proxy, verify=verify)
+        resp = own.get(f"{base}/models")
+        if resp.status_code != 200:
+            raise ProviderError(f"Chutes models HTTP {resp.status_code}: {resp.text[:300]}")
+        return resp.json().get("data", [])
+
     def complete(self, system: str, user: str) -> str:
         resp = self._client.post(
             f"{self.base_url}/chat/completions",

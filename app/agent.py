@@ -20,6 +20,11 @@ v0.4 changes vs v0.3 (Loop 2):
   outranks a healthy, stable one.
 - Parallel verification: candidates are verified concurrently
   (ThreadPoolExecutor), cutting cold /api/ask from ~9.3s (v0.3) to ~3-5s.
+v0.5 changes vs v0.4 (Loop 3):
+- Unmeasurable-health citations are excluded when 3+ verified-health
+  citations exist (evaluation note: SN103 Terza cited with no probes);
+  they move to `rejected` with an explicit "not cited" reason, never
+  silently dropped. With fewer than 3 verified candidates they stay.
 """
 from __future__ import annotations
 
@@ -287,6 +292,24 @@ class ScoutAgent:
             -(cit.rank_score if cit.rank_score is not None else 0.0),
             -(cit.search_score if isinstance(cit.search_score, (int, float)) else 0.0),
         ))
+
+        # Loop 3: unmeasurable-health citations (health_score None — no
+        # surfaces probed, e.g. SN103 Terza). The evaluation noted such a
+        # subnet still gets cited, last, which muddies the demo. When at
+        # least 3 verified-health citations exist, drop the unmeasurable
+        # ones from the cited list and record them as excluded (with the
+        # reason) in `rejected` so nothing is silently hidden. With fewer
+        # than 3 verified candidates they stay cited — a niche query must
+        # not lose its only matches.
+        verified = [c for c in citations if c.health_score is not None]
+        if len(verified) >= 3:
+            for cit in citations:
+                if cit.health_score is None:
+                    cit.note = ("Not cited: health unmeasurable (no surfaces "
+                                "probed) — excluded only because 3+ verified "
+                                "candidates exist")
+                    rejected.append(cit)
+            citations = verified
 
         context_lines = []
         if registry_total:

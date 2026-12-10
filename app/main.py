@@ -17,7 +17,7 @@ from .providers import get_provider
 
 BASE = Path(__file__).resolve().parent.parent
 
-app = FastAPI(title="Subnet Scout", version="0.4.0")
+app = FastAPI(title="Subnet Scout", version="0.5.0")
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 
 _agent: ScoutAgent | None = None
@@ -45,7 +45,7 @@ def index():
 
 @app.get("/api/health")
 def health():
-    return {"ok": True, "version": "0.4.0", "provider": getattr(get_provider(), "name", "unknown")}
+    return {"ok": True, "version": "0.5.0", "provider": getattr(get_provider(), "name", "unknown")}
 
 
 @app.get("/api/subnets")
