@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Subnet Scout — verifiable Bittensor research agent</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+  h1 { font-size: 1.4rem; } .sub { color: #555; }
+  #log { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; min-height: 200px; white-space: pre-wrap; }
+  .cite { font-size: .85rem; color: #333; background: #f4f4f4; border-radius: 6px; padding: .4rem .6rem; margin: .3rem 0; }
+  .cite b { font-size: .95rem; }
+  .warn { color: #8a5a00; } .rej { color: #900; }
+  form { display: flex; gap: .5rem; margin-top: 1rem; }
+  input { flex: 1; padding: .6rem; font-size: 1rem; } button { padding: .6rem 1rem; font-size: 1rem; }
+  .examples { margin-top: .8rem; font-size: .9rem; color: #555; }
+  .examples button { font-size: .85rem; padding: .3rem .6rem; margin: .15rem; }
+  #stats { font-size: .85rem; color: #555; }
+</style>
+</head>
+<body>
+<h1>Subnet Scout</h1>
+<p class="sub">Verifiable AI research agent for Bittensor. Every claim cites live subnet
+data (metagraph.sh). Citations are ranked by live health score, with emission
+economics and agent-catalog readiness attached. Inference: Chutes Subnet 64
+when configured, otherwise a labelled demo provider.</p>
+<p id="stats">Loading registry…</p>
+<div id="log">Ask e.g. “Which subnets offer decentralized LLM inference?”</div>
+<form id="f"><input id="q" placeholder="Ask about Bittensor subnets…" autocomplete="off">
+<button>Ask</button></form>
+<div class="examples">Try:
+  <button type="button" data-q="Which subnets offer decentralized LLM inference?">LLM inference subnets</button>
+  <button type="button" data-q="Compare inference subnets by health and emissions">Compare inference subnets</button>
+  <button type="button" data-q="Which subnets offer decentralized storage or compute?">Storage / compute</button>
+</div>
+<div id="cites"></div>
+<script>
+const log = document.getElementById('log'), cites = document.getElementById('cites');
+fetch('/api/subnets?limit=1').then(r => r.json()).then(d => {
+  const s = d.stats || {};
+  document.getElementById('stats').textContent =
+    `Live registry: ${s.total ?? '?'} subnets on Finney — lifecycle: ` +
+    Object.entries(s.lifecycle_counts || {}).map(([k, v]) => `${k} ${v}`).join(', ') +
+    '. Emission snapshot date shown per subnet (latest snapshot is the newest API point).';
+}).catch(() => { document.getElementById('stats').textContent = ''; });
+function fmtCite(c) {
+  const em = c.emission ? `<br>Emissions: ${c.emission}` : '';
+  const cat = c.catalog ? `<br>Catalog: ${c.catalog}` : '';
+  const note = c.note ? `<br><span class="warn">${c.note}</span>` : '';
+  return `<div class="cite"><b>[netuid ${c.netuid}] ${c.name}</b> — lifecycle: ${c.lifecycle ?? 'unknown'}, health: ${c.health ?? 'unknown'} (score ${c.health_score ?? 'n/a'})${em}${cat}${note}</div>`;
+}
+async function ask(q) {
+  log.textContent = 'Scouting live subnets…'; cites.innerHTML = '';
+  const r = await fetch('/api/ask', { method: 'POST',
+    headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: q}) });
+  const d = await r.json();
+  log.textContent = d.answer + '\n\n— via ' + d.provider +
+    (d.registry_total ? ` · registry: ${d.registry_total} subnets` : '');
+  cites.innerHTML = '<h3>Verified citations (ranked by health)</h3>' + d.citations.map(fmtCite).join('')
+    + (d.rejected.length ? '<h3>Rejected (not trusted)</h3>' + d.rejected.map(c =>
+      `<div class="cite rej"><b>[netuid ${c.netuid}] ${c.name}</b> — ${c.note}</div>`).join('') : '');
+}
+document.getElementById('f').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const q = document.getElementById('q').value.trim(); if (!q) return;
+  ask(q);
+});
+document.querySelectorAll('.examples button').forEach(b =>
+  b.addEventListener('click', () => { document.getElementById('q').value = b.dataset.q; ask(b.dataset.q); }));
+</script>
+</body>
+</html>

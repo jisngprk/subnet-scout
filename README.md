@@ -1,0 +1,180 @@
+# Subnet Scout — verifiable AI research agent for Bittensor
+
+**2026 Bittensor Global Hackathon · Track 3: Build with Bittensor Subnets**
+($3,000 track · 1st $1,500 · HackQuest / Federation · submission deadline
+**2027-01-13 00:59 KST**)
+
+A research agent that answers questions about Bittensor subnets **with
+citations to live on-chain data**, instead of hallucinating from model memory.
+Ask "which subnets offer decentralized LLM inference?" and it searches the
+live registry, verifies each candidate's health, compares emission economics,
+and synthesizes an answer — with dead subnets listed as *rejected*, never
+silently hidden.
+
+## Why this could win Track 3
+
+- Matches **two official Track 3 example ideas**: "Bittensor AI agents" and
+  "Research and knowledge tools".
+- Solves a real pain: subnet facts go stale fast (new subnets, dead subnets,
+  changing emissions). A research agent that *reads the chain live* is
+  verifiably more useful than a static chatbot — and the live data proves it:
+  on 2026-12-11, famous SN64 Chutes was `degraded` (29/34 surfaces ok) while
+  lesser-known SN53 engy and SN95 Actual were fully `ok`.
+- No TAO stake, no subnet registration, no testnet NetUID needed — Track 3
+  has no deployment requirement, so all effort goes into product quality.
+
+## How it works
+
+```
+question ──► FastAPI (app/main.py)
+               ├─ /api/ask  → agent.answer(question)
+               │     ├─ metagraph.py → api.metagraph.sh (public, no key)
+               │     │    search → registry → health → emission → catalog
+               │     └─ providers.py → Chutes (SN64, OpenAI-compatible)
+               │                         or MockProvider (keyless demo)
+               ├─ /api/subnets            → live registry + lifecycle stats
+               ├─ /api/subnets/{netuid}   → health + emission + catalog digest
+               ├─ /api/compare?netuids=64,53,95 → side-by-side comparison
+               └─ / (static/index.html)   → chat UI with citations
+```
+
+**Agent pipeline** (`app/agent.py`): discover (semantic search over the live
+registry) → verify (health score = ok/surface ratio; `failed` or 0-ok subnets
+are rejected, `degraded` ones are cited with a warning) → compare (latest
+emission-split point + agent-catalog readiness per candidate) → answer
+(synthesis via Chutes, or labelled demo provider). Citations are **ranked by
+health score**, not search order.
+
+## Run
+
+```bash
+python -m venv .venv && .venv/bin/pip install -r requirements.txt
+cp .env.example .env   # optional: set CHUTES_API_KEY + CHUTES_MODEL
+.venv/bin/uvicorn app.main:app --reload --port 8000
+# open http://localhost:8000
+```
+
+Without `CHUTES_API_KEY` the agent runs in **demo mode**: real live subnet
+data from metagraph.sh, synthesis via the mock provider (clearly labelled
+`[DEMO SYNTHESIS …]` in the UI and in every answer). Set
+`CHUTES_API_KEY` + `CHUTES_MODEL` in `.env` for full decentralized inference
+(see `CHUTES_SETUP.md` for the key-issuing + live smoke-test procedure).
+
+## Bittensor usage (what actually touches Bittensor)
+
+| Piece | How it uses Bittensor | Key needed? |
+|---|---|---|
+| Subnet discovery | `metagraph.sh` semantic search over the live Finney registry (137 subnets, verified live 2026-12-11) | No |
+| Verification | `metagraph.sh` 15-min health probes + lifecycle per subnet | No |
+| Economics | `metagraph.sh` emission-split history (30-day window) | No |
+| Callable services | `metagraph.sh` agent-catalog (readiness, categories, completeness) | No |
+| Inference | **Chutes, Subnet 64** — OpenAI-compatible `https://llm.chutes.ai/v1` | Yes (Park step) |
+
+No `btcli` / Bittensor SDK is needed: Track 3 builds *with* subnets, it does
+not register one. No TAO is held, staked, or spent by the app itself.
+
+### Chutes (Subnet 64) — activation
+
+1. Park creates a Chutes account at `chutes.ai/app` (Bittensor wallet
+   signature login) and issues an API key.
+2. List callable models: `ChutesProvider(api_key=...).list_models()` hits
+   `GET https://llm.chutes.ai/v1/models` — pick `CHUTES_MODEL` from that
+   list, never guess.
+3. Set `CHUTES_API_KEY` + `CHUTES_MODEL` in `.env` and restart. The provider
+   name in answers changes from `mock-demo` to `chutes-sn64`.
+4. If Chutes ever fails mid-request, the agent falls back to the labelled
+   demo provider over the same live data instead of crashing (tested).
+
+## API
+
+| Endpoint | What it returns |
+|---|---|
+| `GET /api/health` | `{ok, version, provider}` |
+| `GET /api/subnets?limit=50` | Live registry + `{total, lifecycle_counts}` |
+| `GET /api/subnets/{netuid}` | Health summary + `health_score` + emission + emission trend + catalog |
+| `GET /api/subnets/{netuid}/emission-trend` | Emission-split time series (30d) + anomaly flags (share swings, $/day collapse) |
+| `GET /api/compare?netuids=64,53,95` | Up to 8 subnets side-by-side, healthiest first |
+| `POST /api/ask {"question": "..."}` | `{answer, provider, registry_total, citations[], rejected[]}` |
+
+Example:
+
+```bash
+curl "http://localhost:8000/api/compare?netuids=64,53,95"
+curl -X POST http://localhost:8000/api/ask -H 'Content-Type: application/json' \
+  -d '{"question":"Which subnets offer decentralized LLM inference?"}'
+```
+
+## Judging criteria — how Subnet Scout maps to them
+
+Official criteria are global (no per-track breakdown published):
+
+| Criterion (weight) | How this project answers it |
+|---|---|
+| Incentive-mechanism design (30%) | Not a subnet design (Track 3) — instead the agent *reads* incentives: emission-split (validator/miner/owner shares, $/day) is shown per subnet with its snapshot date, **plus a time-series trend + anomaly detector** (`GET /api/subnets/{id}/emission-trend`): validator/miner share swings ≥5pp and $/day falls ≥20% over the 30-day window (or ≥15% in a day) raise an `INCENTIVE ALERT` on the citation. Single-day share jumps are frequent in live data, so alerts are volatility flags to investigate, not proof of gaming. |
+| Technical execution (25%) | Live end-to-end pipeline (search → verify → compare → synthesize), 12 passing tests, live smoke test 2026-12-11 (137-subnet registry, SN53/SN95 `ok`, SN64 `degraded`, SN2 rejected at 0/1 surfaces ok). |
+| Market relevance / commercial potential (15%) | Builders, validators, and TAO holders pay a real failure cost for picking the wrong subnet. Free research → paid monitoring/alerts SaaS (see pitch in `../SUBMISSION_GUIDE.md`). |
+| Bittensor suitability (10%) | Only possible because subnets are openly queryable: live health, emissions, and catalogs are public data no centralized API offers. |
+| Scalability / economic sustainability (10%) | No TAO spend, no per-query chain cost; metagraph.sh is free/public, Chutes is pay-per-use inference. Marginal cost per answer ≈ one LLM call. |
+| GTM strategy (10%) | Target: subnet builders/validators/TAO holders → channels: Bittensor Discord/X, metagraph-adjacent tooling → freemium monitoring (see `../SUBMISSION_GUIDE.md`). |
+
+## Tests
+
+```bash
+.venv/bin/pytest -q   # 14 passed (2026-12-11, v0.3.0)
+```
+
+Tests are fully mocked (no network, no keys) and cover: citation + parked
+rejection, failed-health rejection, health ranking, emission/catalog in the
+synthesis context, emission newest-point regression + trend anomaly
+detection, mock-provider structured summary (not verbatim echo),
+empty-question guidance, provider-failure fallback,
+`/api/subnets` stats, `/api/subnets/{id}` detail, `/api/subnets/{id}/emission-trend`,
+`/api/compare` ordering,
+and Chutes `list_models` + missing-key error.
+
+## Known limitations (stated, not hidden)
+
+- **Emission data is newest-first from the API** (verified live 2026-12-11:
+  latest snapshot 2026-12-10, SN64 $61,357/day, validators 0.505 / miners
+  0.221). Every answer shows the snapshot date; economics are never
+  presented as today's without that date. A 2026-12-11 evaluation caught
+  the old code picking the *oldest* point (2026-11-27, $79,978/day) —
+  fixed in v0.3.0 with a multi-point regression test.
+- **Lifecycle is almost always `active`** (137/137 on 2026-12-11), so the
+  lifecycle filter rarely bites — live health is the filter that matters.
+- **Some subnets have no health surfaces** (`health_score: null`); they are
+  cited last, never ranked above a verified-healthy subnet.
+- **Chutes model list / free tier are unverified** until a key is issued
+  (Park step) — the app is fully usable without it in labelled demo mode.
+- **No persistence**: no database, no user accounts; each question is a fresh
+  live lookup (by design — subnet facts go stale).
+
+## Files
+
+- `app/main.py` — FastAPI app + endpoints (`/api/ask`, `/api/subnets`,
+  `/api/subnets/{id}`, `/api/compare`)
+- `app/agent.py` — plan → discover → verify → compare → answer pipeline
+- `app/metagraph.py` — metagraph.sh client (search / registry / health /
+  emission / catalog, 5-min cache, `health_score`)
+- `app/providers.py` — LLM providers (Chutes SN64, Mock) + `list_models()`
+- `static/index.html` — chat UI: citations ranked by health, emission +
+  catalog per citation, example questions, live registry stats
+- `tests/test_agent.py` — 12 unit/API tests (mocked HTTP)
+
+## Status — v0.3.0 (2026-12-11, evaluation loop)
+
+- [x] Metagraph API verified live: 137 subnets, search/health/emission/catalog
+- [x] Agent pipeline v0.3: health ranking, failed-health rejection, emission +
+  catalog in context, empty-question guidance, provider-failure fallback
+- [x] API: registry stats, per-subnet detail, `/api/compare`, `/api/subnets/{id}/emission-trend`
+- [x] UI: ranked citations, emission/catalog display, example questions
+- [x] Tests 14/14 + live smoke test (SN53/SN95 ok, SN64 degraded, SN2 rejected)
+- [x] Evaluation-loop fixes: emission newest-point bug, structured demo
+  synthesis, emission trend + anomaly detection, README `LLM_PROVIDER` fix
+- [x] Public-repo ready: git init, remote `github.com/jisngprk/subnet-scout`,
+  MIT LICENSE, `.gitignore` secret scan passed — push pending Park's auth
+  (see `../PHASE2.md` "공개 repo 준비 상태")
+- [ ] Chutes API key issued (Park) → `list_models()` → live inference smoke test
+  (procedure in `CHUTES_SETUP.md`)
+- [ ] Demo video (2–3 min, script in `../DEMO_SCRIPT.md`) + pitch
+- [ ] HackQuest registration + submission (Park; guide in `../SUBMISSION_GUIDE.md`)
