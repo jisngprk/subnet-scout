@@ -14,6 +14,11 @@ from app.metagraph import MetagraphClient  # noqa: E402
 from app.providers import ChutesProvider, MockProvider, ProviderError  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def disable_live_warmup(monkeypatch):
+    monkeypatch.setenv("SCOUT_WARMUP", "0")
+
+
 def _stub_client():
     def handler(request: httpx.Request) -> httpx.Response:
         path = request.url.path
@@ -403,3 +408,101 @@ def test_chutes_public_model_list_needs_no_key():
         client=httpx.Client(transport=httpx.MockTransport(handler)))
     assert models[0]["id"] == "google/gemma-4-26B-A4B-it-TEE"
     assert models[0]["price"]["input"]["usd"] == 0.0433
+
+
+def _history_client(points):
+    return MetagraphClient(client=httpx.Client(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json={
+            "ok": True, "data": {"window": "30d", "points": points}}))))
+
+
+def test_emission_reversed_payload():
+    points = _stub_client().emission_history(64)["points"]
+    normal, reversed_client = _history_client(points), _history_client(points[::-1])
+    assert normal.emission_summary(64) == reversed_client.emission_summary(64)
+    assert normal.emission_trend(64) == reversed_client.emission_trend(64)
+    assert reversed_client.emission_summary(64)["total_usd_day"] == 61480
+
+
+def test_emission_empty_points():
+    client = _history_client([])
+    assert client.emission_summary(64) is None
+    assert client.emission_trend(64) is None
+
+
+def test_emission_single_point():
+    client = _history_client([{"snapshot_date": "2026-12-10", "total_usd_day": 12}])
+    assert client.emission_summary(64)["total_usd_day"] == 12
+    assert client.emission_trend(64) is None
+
+
+def test_emission_missing_snapshot_dates():
+    client = _history_client([{"total_usd_day": 12}, {"total_usd_day": 10}])
+    assert client.emission_summary(64)["snapshot_date"] is None
+    trend = client.emission_trend(64)
+    assert trend["to_date"] is None and trend["from_date"] is None
+    assert trend["point_count"] == 2
+    assert all(p["snapshot_date"] is None for p in trend["series"])
+    mixed = _history_client([{"total_usd_day": 99},
+                             {"snapshot_date": "2026-12-10", "total_usd_day": 12}])
+    assert mixed.emission_summary(64)["total_usd_day"] == 12
+
+
+def test_mean_deviation_calendar_window_and_order():
+    points = [{"snapshot_date": f"2026-12-{day:02d}", "total_usd_day": 100}
+              for day in range(3, 10)]
+    points += [{"snapshot_date": "2026-12-10", "total_usd_day": 80},
+               {"snapshot_date": "2026-12-02", "total_usd_day": 10000}]
+    client = _history_client(points)
+    result = client.emission_mean_deviation(64)
+    assert result['baseline_points'] == 7 and result['coverage'] == 'complete'
+    assert result['prior_mean_usd_day'] == 100
+    assert result['deviation_pct'] == pytest.approx(-20)
+    assert _history_client(points[::-1]).emission_mean_deviation(64) == result
+    assert client.emission_trend(64)['mean_deviation'] == result
+    assert client.emission_trend(64)['anomalies']  # rule behavior retained
+
+
+def test_mean_deviation_empty_invalid_single_and_zero():
+    assert _history_client([]).emission_mean_deviation(64) is None
+    assert _history_client([{'total_usd_day': 10}]).emission_mean_deviation(64) is None
+    client = _history_client([{'snapshot_date': '2026-12-10', 'total_usd_day': 10}])
+    assert client.emission_mean_deviation(64)['deviation_pct'] is None
+    result = _history_client([{'snapshot_date': '2026-12-10', 'total_usd_day': 10},
+                              {'snapshot_date': '2026-12-09', 'total_usd_day': 0}]).emission_mean_deviation(64)
+    assert result['prior_mean_usd_day'] == 0 and result['deviation_pct'] is None
+
+
+def test_mean_deviation_gaps_invalid_and_duplicates():
+    points = [{'snapshot_date': '2026-12-10', 'total_usd_day': 120},
+              {'snapshot_date': '2026-12-05', 'total_usd_day': 100},
+              {'snapshot_date': 'bad', 'total_usd_day': 900},
+              {'snapshot_date': '2026-12-09', 'total_usd_day': float('inf')}]
+    client = _history_client([])
+    result = client.emission_mean_deviation(64, points=points)
+    assert result['baseline_points'] == 1 and result['coverage'] == 'partial'
+    assert result['deviation_pct'] == pytest.approx(20)
+    assert client.emission_mean_deviation(64, points=points + [points[0]]) is None
+
+
+def test_startup_warmup_populates_shared_cache(monkeypatch):
+    import app.main as main
+    stub = _agent()
+    monkeypatch.setattr(main, '_agent', stub)
+    monkeypatch.setenv('SCOUT_WARMUP', '1')
+    with TestClient(app) as client:
+        assert any('/64/emission-split/history' in key for key in stub.metagraph._cache)
+        assert client.post('/api/ask', json={'question': main.WARMUP_QUERY}).status_code == 200
+
+
+def test_startup_warmup_discovery_failure_is_nonfatal(monkeypatch):
+    import app.main as main
+    from app.metagraph import MetagraphError
+    stub = _agent()
+    def fail(*args, **kwargs):
+        raise MetagraphError('offline')
+    monkeypatch.setattr(stub.metagraph, 'search', fail)
+    monkeypatch.setattr(main, '_agent', stub)
+    monkeypatch.setenv('SCOUT_WARMUP', '1')
+    with TestClient(app) as client:
+        assert client.get('/api/health').status_code == 200

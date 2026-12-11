@@ -15,15 +15,18 @@
   input { flex: 1; padding: .6rem; font-size: 1rem; } button { padding: .6rem 1rem; font-size: 1rem; }
   .examples { margin-top: .8rem; font-size: .9rem; color: #555; }
   .examples button { font-size: .85rem; padding: .3rem .6rem; margin: .15rem; }
+  table { border-collapse: collapse; width: 100%; } th, td { text-align: right; padding: .25rem; border-bottom: 1px solid #ddd; }
+  .badge { display: inline-block; background: #fff0cc; color: #704800; padding: .2rem .4rem; margin: .2rem; border-radius: 4px; }
+  .history { overflow-x: auto; }
   #stats { font-size: .85rem; color: #555; }
 </style>
 </head>
 <body>
 <h1>Subnet Scout</h1>
-<p class="sub">Verifiable AI research agent for Bittensor. Every claim cites live subnet
-data (metagraph.sh). Citations are ranked by live health score, with emission
-economics and agent-catalog readiness attached. Inference: Chutes Subnet 64
-when configured, otherwise a labelled demo provider.</p>
+<p class="sub">Bittensor subnet research using metagraph.sh data:
+rule-based summary, LLM optional via Chutes. Citations combine health,
+emission stability, and catalog readiness. Trend numbers cite the source
+snapshot date; warnings are prompts to investigate.</p>
 <p id="stats">Loading registry…</p>
 <div id="log">Ask e.g. “Which subnets offer decentralized LLM inference?”</div>
 <form id="f"><input id="q" placeholder="Ask about Bittensor subnets…" autocomplete="off">
@@ -43,12 +46,36 @@ fetch('/api/subnets?limit=1').then(r => r.json()).then(d => {
     Object.entries(s.lifecycle_counts || {}).map(([k, v]) => `${k} ${v}`).join(', ') +
     '. Emission snapshot date shown per subnet (latest snapshot is the newest API point).';
 }).catch(() => { document.getElementById('stats').textContent = ''; });
+function escapeHTML(value) {
+  return String(value ?? 'n/a').replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
+}
+function numeric(value, percent = false) {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? (percent ? (value * 100).toFixed(2) + '%' : value.toLocaleString(undefined, {maximumFractionDigits: 2})) : 'n/a';
+}
+async function loadTrend(button) {
+  const target = button.nextElementSibling;
+  button.disabled = true;
+  target.textContent = 'Loading history…';
+  try {
+    const response = await fetch(`/api/subnets/${Number(button.dataset.netuid)}/emission-trend`);
+    if (!response.ok) throw new Error('History unavailable or fewer than two points');
+    const t = await response.json(), alt = t.mean_deviation;
+    const warnings = t.anomalies.map(a => `<span class="badge">${escapeHTML(a)}</span>`).join('') || 'No rule warnings in this window.';
+    const alternative = alt ? `Latest vs prior ${alt.baseline_points} available days in the seven-day lookback: ${(alt.deviation_pct == null ? 'n/a' : numeric(alt.deviation_pct / 100, true))} (mean $${numeric(alt.prior_mean_usd_day)}/day; ${escapeHTML(alt.coverage)} coverage).` : 'Mean deviation unavailable.';
+    target.innerHTML = `<p>Source: <a href="https://api.metagraph.sh/api/v1/subnets/${Number(button.dataset.netuid)}/emission-split/history">metagraph.sh emission history</a>; ${escapeHTML(t.from_date)} → ${escapeHTML(t.to_date)}</p>
+      <p>${warnings}</p><p>${alternative}</p><p>Descriptive signals; warnings do not establish gaming. Undated rows have unknown chronology.</p>
+      <table><thead><tr><th>Snapshot</th><th>Validator share</th><th>Miner share</th><th>USD/day</th></tr></thead><tbody>${t.series.map(p => `<tr><td>${escapeHTML(p.snapshot_date)}</td><td>${numeric(p.validator_share, true)}</td><td>${numeric(p.miner_share, true)}</td><td>${numeric(p.total_usd_day)}</td></tr>`).join('')}</tbody></table>`;
+  } catch (e) { target.textContent = e.message; }
+  finally { button.disabled = false; }
+}
 function fmtCite(c) {
+  c = {...c, name: escapeHTML(c.name), lifecycle: escapeHTML(c.lifecycle), health: escapeHTML(c.health), emission: c.emission && escapeHTML(c.emission), catalog: c.catalog && escapeHTML(c.catalog), note: c.note && escapeHTML(c.note)};
   const em = c.emission ? `<br>Emissions: ${c.emission}` : '';
   const cat = c.catalog ? `<br>Catalog: ${c.catalog}` : '';
   const rank = c.rank_score != null ? `<br>Rank score: ${c.rank_score} (health ${c.rank_breakdown?.health ?? 'n/a'} · stability ${c.rank_breakdown?.stability ?? 'n/a'} · catalog ${c.rank_breakdown?.catalog ?? 'n/a'})` : '';
   const note = c.note ? `<br><span class="warn">${c.note}</span>` : '';
-  return `<div class="cite"><b>[netuid ${c.netuid}] ${c.name}</b> — lifecycle: ${c.lifecycle ?? 'unknown'}, health: ${c.health ?? 'unknown'} (score ${c.health_score ?? 'n/a'})${em}${cat}${rank}${note}</div>`;
+  return `<div class="cite"><b>[netuid ${c.netuid}] ${c.name}</b> — lifecycle: ${c.lifecycle ?? 'unknown'}, health: ${c.health ?? 'unknown'} (score ${c.health_score ?? 'n/a'})${em}${cat}${rank}${note}<br><button type="button" data-netuid="${Number(c.netuid)}" class="trend">Emission trend</button><div class="history" aria-live="polite"></div></div>`;
 }
 async function ask(q) {
   log.textContent = 'Scouting live subnets…'; cites.innerHTML = '';
@@ -58,10 +85,11 @@ async function ask(q) {
   log.textContent = d.answer + '\n\n— via ' + d.provider +
     (d.registry_total ? ` · registry: ${d.registry_total} subnets` : '') +
     (d.elapsed_ms != null ? ` · answered in ${d.elapsed_ms}ms` : '');
-  cites.innerHTML = '<h3>Verified citations (ranked by health)</h3>' + d.citations.map(fmtCite).join('')
+  cites.innerHTML = '<h3>Verified citations (composite ranking)</h3>' + d.citations.map(fmtCite).join('')
     + (d.rejected.length ? '<h3>Rejected / not cited</h3>' + d.rejected.map(c =>
-      `<div class="cite rej"><b>[netuid ${c.netuid}] ${c.name}</b> — ${c.note}</div>`).join('') : '');
+      `<div class="cite rej"><b>[netuid ${c.netuid}] ${escapeHTML(c.name)}</b> — ${escapeHTML(c.note)}</div>`).join('') : '');
 }
+cites.addEventListener('click', e => { if (e.target.matches('button.trend')) loadTrend(e.target); });
 document.getElementById('f').addEventListener('submit', (e) => {
   e.preventDefault();
   const q = document.getElementById('q').value.trim(); if (!q) return;

@@ -1,0 +1,40 @@
+{
+  "source": "wave2-live.json",
+  "rows": [
+    {
+      "netuid": 64,
+      "points": 15,
+      "half": 12,
+      "base": 6,
+      "double": 2
+    },
+    {
+      "netuid": 95,
+      "points": 15,
+      "half": 4,
+      "base": 2,
+      "double": 1
+    },
+    {
+      "netuid": 53,
+      "points": 15,
+      "half": 26,
+      "base": 15,
+      "double": 8
+    },
+    {
+      "netuid": 2,
+      "points": 15,
+      "half": 14,
+      "base": 9,
+      "double": 4
+    },
+    {
+      "netuid": 1,
+      "points": 15,
+      "half": 8,
+      "base": 5,
+      "double": 0
+    }
+  ]
+}

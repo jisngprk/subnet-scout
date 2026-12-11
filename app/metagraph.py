@@ -15,6 +15,8 @@ import ssl
 import threading
 import time
 from collections import Counter
+from datetime import date, timedelta
+from math import isfinite
 
 import httpx
 
@@ -175,6 +177,48 @@ class MetagraphClient:
             "total_tao_day": p.get("total_tao"),
         }
 
+    def emission_mean_deviation(self, netuid: int, *, points: list[dict] | None = None) -> dict | None:
+        """Latest USD/day versus prior seven calendar days' available mean.
+
+        Excludes the latest day; requires unique valid dates and finite,
+        nonnegative values. Reports coverage, never imputes missing days.
+        Descriptive only: does not affect warnings or ranking.
+        """
+        if points is None:
+            try:
+                points = self.emission_history(netuid).get("points") or []
+            except MetagraphError:
+                return None
+        dated = {}
+        for point in points:
+            try:
+                day = date.fromisoformat(point.get("snapshot_date") or "")
+            except (ValueError, TypeError):
+                continue
+            value = point.get("total_usd_day")
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value) or value < 0:
+                continue
+            if day in dated:
+                return None  # ambiguous duplicate day, don't silently pick a value
+            dated[day] = value
+        if not dated:
+            return None
+        latest = max(dated)
+        prior = [v for d, v in dated.items() if latest - timedelta(days=7) <= d < latest]
+        mean = sum(prior) / len(prior) if prior else None
+        return {
+            "snapshot_date": latest.isoformat(), "total_usd_day": dated[latest],
+            "lookback_days": 7, "baseline_points": len(prior),
+            "coverage": "complete" if len(prior) == 7 else "partial",
+            "prior_mean_usd_day": mean,
+            "deviation_pct": (dated[latest] / mean - 1) * 100 if mean else None,
+        }
+
+    # Sensitivity: evidence/wave2-live.json, captured 2026-12-11, 15 points each.
+    # Warning counts at 0.5x / 1x / 2x the 5pp/20%/15% rules:
+    # SN64 12/6/2; SN95 4/2/1; SN53 26/15/8; SN2 14/9/4; SN1 8/5/0.
+    # Total 64/37/15: highly threshold-sensitive, not evidence of gaming.
+    # Reproduce: scripts/wave2_sensitivity.py. Production constants unchanged.
     def emission_trend(self, netuid: int) -> dict | None:
         """Emission-split time series + anomaly flags (incentive-design
         signal, judging criterion weight 30%).
@@ -258,4 +302,5 @@ class MetagraphClient:
             "miner_share_delta": m_delta,
             "total_usd_day_pct_change": usd_pct,
             "anomalies": anomalies,
+            "mean_deviation": self.emission_mean_deviation(netuid, points=points),
         }

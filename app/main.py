@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import os
+import logging
+from contextlib import asynccontextmanager
+from starlette.concurrency import run_in_threadpool
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -17,7 +20,39 @@ from .providers import get_provider
 
 BASE = Path(__file__).resolve().parent.parent
 
-app = FastAPI(title="Subnet Scout", version="0.5.0")
+WARMUP_QUERY = "Which subnets offer decentralized LLM inference?"
+
+
+def warmup_cache():
+    """Preload the top semantic-search candidates; never invoke the LLM."""
+    client = agent().metagraph
+    try:
+        candidates = client.search(WARMUP_QUERY, limit=8)
+        client.registry_stats(limit=200)
+    except MetagraphError:
+        logging.getLogger(__name__).warning("Startup metagraph discovery unavailable")
+        return
+    ids = list(dict.fromkeys(c['netuid'] for c in candidates if isinstance(c.get('netuid'), int)))[:8]
+
+    def preload(nid):
+        for fetch in (client.get_health, client.emission_history, client.agent_catalog):
+            try:
+                fetch(nid)
+            except MetagraphError:
+                logging.getLogger(__name__).warning("Startup metagraph preload unavailable for SN%s", nid)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(preload, ids))
+
+
+@asynccontextmanager
+async def lifespan(app):
+    if os.getenv("SCOUT_WARMUP", "1") == "1":
+        await run_in_threadpool(warmup_cache)
+    yield
+
+
+app = FastAPI(title="Subnet Scout", version="0.5.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 
 _agent: ScoutAgent | None = None

@@ -120,7 +120,7 @@ Official criteria are global (no per-track breakdown published):
 | Criterion (weight) | How this project answers it |
 |---|---|
 | Incentive-mechanism design (30%) | Not a subnet design (Track 3) — instead the agent *reads* incentives: emission-split (validator/miner/owner shares, $/day) is shown per subnet with its snapshot date, **plus a time-series trend + anomaly detector** (`GET /api/subnets/{id}/emission-trend`): validator/miner share swings ≥5pp and $/day falls ≥20% over the 30-day window (or ≥15% in a day) raise an `INCENTIVE ALERT` on the citation. Single-day share jumps are frequent in live data, so alerts are volatility flags to investigate, not proof of gaming. |
-| Technical execution (25%) | Live end-to-end pipeline (search → verify → compare → synthesize), 18 passing tests, live smoke test 2026-12-11 (137-subnet registry, SN53/SN95 `ok`, SN64 `degraded`, SN2 rejected at 0/1 surfaces ok). |
+| Technical execution (25%) | Live end-to-end pipeline (search → verify → compare → synthesize), 31 passing tests, live smoke test 2026-12-11 (137-subnet registry, SN53/SN95 `ok`, SN64 `degraded`, SN2 rejected at 0/1 surfaces ok). |
 | Market relevance / commercial potential (15%) | Builders, validators, and TAO holders pay a real failure cost for picking the wrong subnet. Free research → paid monitoring/alerts SaaS — concrete tiers + unit economics in `PITCH_DECK.md` (Free / Pro $19/mo / Team $99/mo, proposed pricing; per-answer inference ≈ $0.00017 at measured Chutes prices). |
 | Bittensor suitability (10%) | Only possible because subnets are openly queryable: live health, emissions, and catalogs are public data no centralized API offers. |
 | Scalability / economic sustainability (10%) | No TAO spend, no per-query chain cost; metagraph.sh is free/public, Chutes is pay-per-use inference. Marginal cost per answer ≈ one LLM call (~$0.00017, measured prices — see `PITCH_DECK.md` Slide 8). Single-upstream risk is mitigated with a 5-min cache + one retry on transient 5xx (Loop 3); a second data source is on the roadmap. |
@@ -150,7 +150,7 @@ list (`list_models_public`).
 ## Known limitations (stated, not hidden)
 
 - **Emission data is newest-first from the API** (verified live 2026-12-11:
-  latest snapshot 2026-12-10, SN64 $61,357/day, validators 0.505 / miners
+  latest snapshot 2026-12-11, SN64 $60,029.62/day, validators 0.505 / miners
   0.221). Every answer shows the snapshot date; economics are never
   presented as today's without that date. A 2026-12-11 evaluation caught
   the old code picking the *oldest* point (2026-11-27, $79,978/day) —
